@@ -1,0 +1,403 @@
+---
+title: "#### 2005-2025 BOE FANPLOTS"
+author: "Esteban Rodriguez"
+date: "2025-04-12"
+output: html_document
+---
+
+# Packages
+```{r}
+library(forecast)
+library(ggplot2)
+library(readxl)
+library(tidyr)
+library(dplyr)
+library(plotly)
+library(urca)
+library(tseries)
+library(magrittr)
+library(fpp2)
+library(fanplot)
+library(urca)
+library(ggfortify)
+library(TSstudio)
+library(timetk)
+library(plotly)
+library(lubridate)
+```
+
+#Settings and load data
+```{r}
+
+# set work directory - Set this to your work directory folder
+
+setwd("C:/Users/user/Desktop/#### - Data/R")
+
+
+# Load CPI data
+
+cpi_change <- read_excel("cpi_change_data.xls", sheet = "formatted_data") # data formatted; original data set with data worth exactly 36 years, from Jan 1989 to Jan 2025, available here: https://www.ons.gov.uk/economy/inflationandpriceindices/timeseries/d7g7/mm23
+
+boe0 <- read_excel("boe_parameters_for_mpc_arima.xlsx", sheet = "final") # data formatted; contains data from Q1 2025 to Q1 2025 to Q1 2028. Original data available at: https://www.bankofengland.co.uk/monetary-policy-report/2025/february-2025
+
+# Load and format BoE fan charts data
+
+boe_extended <- read_excel("boe_parameters_for_mpc_arima.xlsx", sheet = "extended") # data formatted; contains data from Q1 2025 to Q1 2025 to Q1 2028. Original data available at: https://www.bankofengland.co.uk/monetary-policy-report/2025/february-2025
+
+ # filter(time0 == 2025) #%>%
+
+#filter(time0 != 2025)
+
+boe_extended <- boe_extended %>%
+filter(time0 != 2020.25) %>% # This frame will be used at the end, for plotting all BoE fan plots. A filter to exclude 2nd quarter of 2020, which was not forecasted by BoE, is applied
+  mutate(skew = ifelse(skew < -1 | skew > 1, round(skew), skew)) # make sure skew condition is between -1 and 1, else round to the nearest whole number
+
+boe_actual <- read_excel("boe_parameters_for_mpc_arima.xlsx", sheet = "actual") # Unaltered BoE forecast parameters contains data from Q1 2025 to Q1 2025 to Q1 2028. Original data available at: https://www.bankofengland.co.uk/monetary-policy-report/2025/february-2025
+
+cpi_quarterly_2005_2025 <- read_excel("cpi_change_data.xls", sheet = "2005_2025_quarterly") # same data source as cpi_change_data.xls, only using the quarterly data, not monthly; last entry is not quarterly, but the actual monthly rate for Jan 2025; for use in Guy Abel's procedure for fan charts
+
+#################
+
+
+# Add a day to make the string a valid date
+cpi_change$date <- paste(cpi_change$date, "01", sep = " ")
+
+# Convert to Date using the correct format
+cpi_change$date <- as.Date(cpi_change$date, format = "%Y %b %d")
+
+cpi_change <- cpi_change %>% 
+  arrange(date)
+
+# Ensure CPI is numeric
+cpi_change$CPI <- as.numeric(cpi_change$CPI)
+
+
+
+# Convert object into time series object
+cpi_ts <- ts(cpi_change$CPI, start = c(1989, 1), frequency = 12)
+
+
+cpi_arma <- cpi_ts %>%
+forecast::Arima(order=c(2,0,1))
+
+cpi_forecast <- cpi_arma %>% 
+forecast(h = 37, fan=FALSE)
+
+# Define a missing CPI value you want to insert for the January 2025 period
+new_value <- 3.00  
+
+# Extract the existing forecast mean series
+forecast_mean <- cpi_forecast$mean  
+
+# Create a new time series with the added value
+new_time_series <- ts(
+  c(new_value, as.numeric(forecast_mean)),  
+  start = c(2025, 1), 
+  frequency = 12
+)
+
+new_time_series <- window(new_time_series, start = c(2025, 1), end = end(new_time_series) - c(0, 1))
+
+
+```
+
+
+
+# To plot every Bank of England fan chart since 2005, including the latest 2025 one
+```{r}
+
+# Adjust CPI time series to end at y0
+cpi_tseries <- ts(cpi_quarterly_2005_2025, start = 2005, frequency = 4)
+cpi_tseries_fixed <- ts(cpi_quarterly_2005_2025, start = 2005, frequency = 4)
+
+# Extract unique time0 values
+time_values <- sort(unique(boe_extended$time0))  
+
+# Specify directory to save plots (adjust path as needed)
+output_directory <- "C:/Users/user/Desktop/#### - Data/R/2005_2025_fanplots/2005_2025"  
+
+# This list will hold every 'boe' parameter object for every fan plot
+boe_list_all <- list()
+
+# This list will hold every 'cpival' object from every fan plot
+cpival_list_all <- list()
+
+# Set the plot range
+start_1 = 2005.00
+
+for (i in 1:80) {
+
+  y0 <- time_values[i]
+  boe_filtered_all <- subset(boe_extended, time0 == y0)
+  
+   # Remove rows where 'time' and 'time0' have the same value
+  boe_filtered_all <- boe_filtered_all[boe_filtered_all$time != boe_filtered_all$time0, ]
+  
+boe_list_all[[i]] <- as.data.frame(boe_filtered_all)
+names(boe_list_all)[i] <- paste0("boe_", sprintf("%.2f", y0))
+  
+  k <- nrow(boe_filtered_all)
+  
+  p <- c(0.01, seq(0.05, 0.95, 0.05), 0.99)
+  
+  cpival_all <- sapply(1:k, function(i) 
+    qsplitnorm(p, mode = boe_filtered_all$mode[i], sd = boe_filtered_all$uncertainty[i], skew = boe_filtered_all$skew[i]))
+  
+# Save the last iteration's cpival object, which contains fan chart values needed for analysis  
+#df_cpival_boe <- as.data.frame(cpival)
+  
+  cpival_list_all[[i]] <- as.data.frame(cpival_all)
+names(cpival_list_all)[i] <- paste0("cpival_", sprintf("%.2f", y0))
+  
+  # Set the file name based on the y0 value
+  filename <- paste0(output_directory, "/cpi_plot_", sprintf("%.2f", y0), ".png")
+  
+  # Save the plot as a png file
+  png(filename = filename, width = 3200, height = 1600)  
+  
+    par(mar = c(10, 8, 6, 4))  # Increase bottom, left, and top margins
+  
+  # Initialise the plot for CPI time series (orange line)
+  plot(cpi_tseries, type = "n", col = "red", lwd = 3,
+       xlim = c(start_1, 2028), ylim = c(-2, 7), xaxt = "n", yaxt = "n",
+       main = paste("Bank of England CPI % Change, 3-year forecast. Start:", y0),
+       xlab = "", ylab = "", cex.main = 3, bg = "gray90") 
+
+  # Plot the fan chart (this is added after the plot is initialised)
+  fan(data = cpival_all, data.type = "values", probs = p, start = y0+0.25, frequency = 4,
+      anchor = cpi_tseries[time(cpi_tseries) == y0],
+      fan.col = colorRampPalette(c("red", "gray90")), ln = NULL, rlab = NULL)
+  
+
+  
+  # Plot the CPI time series (after the fan chart)
+  lines(cpi_tseries, col = "black", lwd = 3)
+  # Plot our ARIMA mode point estimate forecast for reference
+  lines(new_time_series, col = "cyan", lwd = 3)
+  
+#lines(cpi_forecast$mean, col = "cyan", lwd = 3)
+  
+  # Add axes to the plot manually
+  axis(1, at = seq(start_1, 2028, by = 0.5), las = 2, cex.axis = 2.5)  
+  axis(2, at = seq(-2, 7, by = 0.5), las = 2, cex.axis = 2.5)  
+  
+    # Add full grid lines
+  abline(v = seq(start_1, 2028.00, by = 0.25), col = "gray80", lty = "dotted", lwd = 0.5)
+  abline(h = seq(-2.5, 7.5, by = 0.5), col = "gray80", lty = "dotted", lwd = 0.5)
+  
+   # Add a horizontal line at y = 0 
+  abline(h = 0, col = "grey1", lty = 1, lwd = 2)
+  
+  # Add a horizontal line at y = 2 (BoE inflation target)
+  abline(h = 2, col = "blue", lty = 2, lwd = 2)
+
+  # Add a vertical line at each y0 (forecast start)
+  abline(v = y0, col = "black", lty = 2, lwd = 2)
+
+  # Add a vertical line at each y0+12*0.25 (forecast end)
+  abline(v = y0 +12*0.25, col = "black", lty = 2, lwd = 2)
+  
+  # Close the PNG device to save the plot
+  dev.off()
+}
+
+
+```
+
+
+# To plot the latest Bank of England fan chart for 2025
+```{r}
+
+# Adjust CPI time series to end at y0
+cpi_tseries <- ts(cpi_quarterly_2005_2025, start = 2005, frequency = 4)
+cpi_tseries_fixed <- ts(cpi_quarterly_2005_2025, start = 2005, frequency = 4)
+
+time_values <- sort(unique(boe_extended$time0))  # Extract unique time0 values
+
+# Specify directory to save plots (adjust path as needed)
+output_directory <- "C:/Users/user/Desktop/#### - Data/R/2005_2025_fanplots"
+
+# This list will hold every 'boe' parameter object for every fan plot
+boe_list_single <- list()
+
+# This list will hold every 'cpival' object from every fan plot
+cpival_list_single <- list()
+
+# Set the plot range
+start_2 = 2005.00
+
+for (i in 80:80) {
+
+  y0 <- time_values[i]
+  boe_filtered_single <- subset(boe_extended, time0 == y0)
+
+   # Remove rows where 'time' and 'time0' have the same value
+  boe_filtered_single <- boe_filtered_single[boe_filtered_single$time != boe_filtered_single$time0, ]
+
+boe_list_single[[i]] <- as.data.frame(boe_filtered_single)
+names(boe_list_single)[i] <- paste0("boe_", sprintf("%.2f", y0))
+
+  k <- nrow(boe_filtered_single)
+
+  p <- c(0.01, seq(0.05, 0.95, 0.05), 0.99)
+
+  cpival_single <- sapply(1:k, function(i)
+    qsplitnorm(p, mode = boe_filtered_single$mode[i], sd = boe_filtered_single$uncertainty[i], skew = boe_filtered_single$skew[i]))
+# Save the last iteration's cpival object, which contains fan chart values needed for analysis
+#df_cpival_boe <- as.data.frame(cpival)
+
+  cpival_list_single[[i]] <- as.data.frame(cpival_single)
+names(cpival_list_single)[i] <- paste0("cpival_", sprintf("%.2f", y0))
+
+  # Set the file name based on the y0 value
+  filename <- paste0(output_directory, "/cpi_plot_boe_closeup_", sprintf("%.2f", y0), ".png")
+
+  # Save the plot as a png file
+  png(filename = filename, width = 3200, height = 1600)  
+
+    par(mar = c(10, 8, 6, 4))  # Increase bottom, left, and top margins
+
+  # Initialise the plot for CPI time series
+  plot(cpi_tseries, type = "n", col = "red", lwd = 3,
+       xlim = c(start_2, 2028), ylim = c(-2, 7), xaxt = "n", yaxt = "n",
+       main = paste("Bank of England CPI % Change, 3-year forecast, close-up. Start:", y0),
+       xlab = "", ylab = "", cex.main = 3, bg = "gray90")  
+
+  # Plot the fan chart (this is added after the plot is initialised)
+  fan(data = cpival_single, data.type = "values", probs = p, start = y0+0.25, frequency = 4,
+      anchor = cpi_tseries[time(cpi_tseries) == y0],
+      fan.col = colorRampPalette(c("red", "gray90")), ln = NULL, rlab = NULL)
+
+
+
+  # Plot the CPI time series (after the fan chart)
+  lines(cpi_tseries, col = "black", lwd = 3)
+  # Plot our ARIMA mode point estimate forecast for reference
+  lines(new_time_series, col = "cyan", lwd = 3)
+
+#lines(cpi_forecast$mean, col = "cyan", lwd = 3)
+
+  # Add axes to the plot manually
+  axis(1, at = seq(start_2, 2028, by = 0.5), las = 2, cex.axis = 2.5)  
+  axis(2, at = seq(-2, 7, by = 0.5), las = 2, cex.axis = 2.5)  
+
+    # Add full grid lines
+  abline(v = seq(start_2, 2028.00, by = 0.25), col = "gray80", lty = "dotted", lwd = 0.5)
+  abline(h = seq(-2.5, 7.5, by = 0.5), col = "gray80", lty = "dotted", lwd = 0.5)
+
+   # Add a horizontal line at y = 0
+  abline(h = 0, col = "grey1", lty = 1, lwd = 2)
+
+  # Add a horizontal line at y = 2 (BoE inflation target)
+  abline(h = 2, col = "blue", lty = 2, lwd = 2)
+
+  # Add a vertical line at each y0 (forecast start)
+  abline(v = y0, col = "black", lty = 2, lwd = 2)
+
+  # Add a vertical line at each y0+12*0.25 (forecast end)
+  abline(v = y0 +12*0.25, col = "black", lty = 2, lwd = 2)
+
+  # Close the PNG device to save the plot
+  dev.off()
+}
+
+
+```
+
+
+
+# To plot our single, ARIMA forecast values
+```{r}
+
+
+boe_binded<- boe0 %>% 
+mutate(skew = ifelse(skew < -1 | skew > 1, round(skew), skew)) # Satisfy skew condition
+
+# Adjust CPI time series to end at y0
+cpi_tseries <- ts(cpi_quarterly_2005_2025, start = 2005, frequency = 4)
+cpi_tseries_fixed <- ts(cpi_quarterly_2005_2025, start = 2005, frequency = 4)
+
+time_values <- sort(unique(boe_binded$time0))  # Extract unique time0 values
+
+# Specify directory to save plots (adjust path as needed)
+output_directory <- "C:/Users/user/Desktop/#### - Data/R/2005_2025_fanplots"  
+
+# Set the plot range
+start_3 = 2005.00
+
+for (i in 1:1) {
+
+  y0 <- time_values[i]
+  boe_binded <- subset(boe_binded, time0 == y0)
+  
+   # Remove rows where 'time' and 'time0' have the same value
+  boe_binded <- boe_binded[boe_binded$time != boe_binded$time0, ]
+  
+  k <- nrow(boe_binded)
+  
+  p <- c(0.01, seq(0.05, 0.95, 0.05), 0.99)
+  
+  cpival_arima <- sapply(1:k, function(i) 
+    qsplitnorm(p, mode = boe_binded$mode[i], sd = boe_binded$uncertainty[i], skew = boe_binded$skew[i]))
+  
+  # Set the file name based on the y0 value
+  filename <- paste0(output_directory, "/cpi_plot_arima_closeup_", sprintf("%.2f", y0), ".png")
+  
+  # Save the plot as a png file
+  png(filename = filename, width = 3200, height = 1600)  
+  
+  par(mar = c(10, 8, 6, 4))  # Increase bottom, left, and top margins
+  
+  # Initialise the plot for CPI time series (orange line)
+  plot(cpi_tseries, type = "n", col = "green4", lwd = 3,
+       xlim = c(start_3, 2028), ylim = c(-2, 7), xaxt = "n", yaxt = "n",
+       main = paste("UK ARIMA CPI % Change 3-year forecast, close-up. Start:", y0),
+       xlab = "", ylab = "", cex.main = 3, bg = "transparent")  
+  
+  # Plot the fan chart (this is added after the plot is initialised)
+  fan(data = cpival_arima, data.type = "values", probs = p, start = y0+0.25, frequency = 4,
+      anchor = cpi_tseries[time(cpi_tseries) == y0],
+      fan.col = colorRampPalette(c("green4", "gray90")), ln = NULL, rlab = NULL)
+  
+  # Plot the historical and point estimate CPI time series in background
+lines(cpi_tseries, col = "black", lwd = 3)
+  # Plot our ARIMA mode point estimate forecast for reference
+lines(new_time_series, col = "cyan", lwd = 3)
+  
+  # Add axes to the plot manually
+  axis(1, at = seq(start_3, 2028, by = 0.5), las = 2, cex.axis = 2.5)  # X-axis 
+  axis(2, at = seq(-2, 7, by = 0.5), las = 2, cex.axis = 2.5)  # Y-axis 
+  
+  # Add full grid lines
+  abline(v = seq(start_3, 2028.00, by = 0.25), col = "gray80", lty = "dotted", lwd = 0.5)
+  abline(h = seq(-2.5, 7.5, by = 0.5), col = "gray80", lty = "dotted", lwd = 0.5)
+  
+   # Add a horizontal line at y = 0 
+  abline(h = 0, col = "grey1", lty = 1, lwd = 2)
+  
+  # Add a horizontal line at y = 2 (BoE inflation target)
+  abline(h = 2, col = "blue", lty = 2, lwd = 2)
+
+  # Add a vertical line at each y0 (forecast start)
+  abline(v = y0, col = "black", lty = 2, lwd = 2)
+
+   # Add a vertical line at each y0+12*0.25 (forecast end)
+  abline(v = y0 +12*0.25, col = "black", lty = 2, lwd = 2)
+  
+  # Close the PNG device to save the plot
+  dev.off()
+}
+
+```
+
+
+
+# Write and download .csv files - not used
+```{r}
+
+# write.table(df_cpival_arima, "C:/Users/user/#### - Data/R/cpival_arima.csv", sep = ",", row.names = FALSE)
+# 
+# write.table(df_cpival_boe, "C:/Users/user/#### - Data/R/cpival_boe.csv", sep = ",", row.names = FALSE)
+
+```
+

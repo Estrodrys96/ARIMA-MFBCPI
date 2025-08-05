@@ -1,0 +1,256 @@
+---
+title: "####_ARIMA_UNCERTAINTY"
+author: "Esteban Rodriguez"
+date: "2025-04-12"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+## Load Packages
+```{r}
+library(forecast)
+library(ggplot2)
+library(readxl)
+library(tidyr)
+library(dplyr)
+library(plotly)
+library(urca)
+library(tseries)
+library(magrittr)
+library(fpp2)
+library(fanplot)
+library(urca)
+library(ggfortify)
+library(TSstudio)
+library(timetk)
+library(plotly)
+library(lubridate)
+
+```
+
+
+## Load Data
+```{r}
+# set work directory - Set this to your work directory folder
+
+setwd("C:/Users/user/#### - Data/R")
+
+
+
+# Load CPI data
+
+uncertainty <- read_excel("boe_parameters_for_mpc_arima.xlsx", sheet = "uncertainty") # data formatted from Q1(Feb) 2005 to Q4 (Nov) 2024; original data set with estimate parameters for cpi fan charts, including uncertainty. Available here: https://www.bankofengland.co.uk/monetary-policy-report/2025/february-2025
+
+
+
+
+```
+
+
+## Format Data
+```{r}
+# Add a day to make the string a valid date
+uncertainty$date <- paste(uncertainty$date, "01", sep = " ")
+
+# Convert to Date using the correct format
+uncertainty$date <- as.Date(uncertainty$date, format = "%Y %b %d")
+
+uncertainty <- uncertainty %>% arrange(date)
+
+# Ensure CPI is numeric
+uncertainty$uncertainty <- as.numeric(uncertainty$uncertainty)
+
+# Convert object into time series object
+uncertainty_ts <- ts(uncertainty$uncertainty, start = c(2005, 1), frequency = 4)
+
+```
+
+
+## We can now have a look at the CPI series
+```{r}
+autoplot(uncertainty_ts) +
+  ggtitle("UK uncertainty % Change over 12 months, Feb 2005 to Nov 2024 \n Source: Bank of England, 2025") +
+  xlab("Year") +
+  ylab("uncertainty") +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1)) + 
+  theme(panel.grid.major = element_line(color = "gray", size = 0.5, linetype = 2))  
+  
+# Create an interactive plot using ts_plot()
+plot_2 <- 
+ts_plot(uncertainty_ts,
+        slider = FALSE,
+        title = "UK CPI uncertainty % Change over 12 months, Jan 2005 to Nov 2024 \n Source: Bank of England, 2025",
+        Xtitle = "Year",
+        Ytitle = "% uncertainty",
+        Xgrid = TRUE,    
+        Ygrid = TRUE) 
+
+# Display the interactive plot
+plot_2
+
+#https://otexts.com/fpp2/stationarity.html
+
+```
+
+
+## Decompose series to get insights
+```{r}
+
+diff2_uncertainty_ts <- diff(diff(uncertainty_ts))
+
+ts_decompose(diff2_uncertainty_ts)
+
+checkresiduals(diff2_uncertainty_ts)
+
+
+#https://otexts.com/fpp2/regression-evaluation.html
+#https://otexts.com/fpp2/arima-r.html
+
+
+
+```
+
+
+
+
+# Perform Augmented Dickey-Fuller Test to test stationarity of series
+```{r}
+tseries::adf.test(diff2_uncertainty_ts)
+
+# Decision & Conclusion
+# 
+# Since p-value ≤ 0.01, we reject the null hypothesis (H₀) at the 1% significance level.
+# The test statistic -4.5114 is significantly lower (more negative) than typical critical values (e.g., around -3.5 for 1% level).
+# This strongly suggests that diff2_uncertainty_ts is stationary.
+
+kpss_test<- ur.kpss(diff2_uncertainty_ts)
+summary(kpss_test)
+
+# Interpretation of Results:
+# 
+# Since 0.032 is far below even the 10% critical value (0.347), we fail to reject the null hypothesis (H₀).
+# This means that the time series diff2_uncertainty_ts is likely stationary around a constant mean.
+
+```
+
+
+# Series is stationary when data is differenced twice
+
+# To find 'p' and 'q' parameters, we try to look at ACF and PACF plots for the series
+```{r}
+par(mfrow = c(1, 2))
+acf(diff2_uncertainty_ts, xlim=range(0,2.5))  
+pacf(diff2_uncertainty_ts, xlim=range(0,2.5))
+
+
+# ACF Plot:
+# 
+#     Single spike at lag 0: This is typically due to the presence of a strong autocorrelation at lag 0, which is common and expected in most time series data. If the spike is only at lag 0 and no other significant spikes appear in the ACF plot beyond the threshold, this suggests there might be no immediate significant autocorrelation beyond lag 0.
+# 
+# PACF Plot:
+# 
+#     Single spike at lag 2.5: The PACF plot shows the partial autocorrelation, which captures the correlation after accounting for the influence of earlier lags. A significant spike at lag 2.5 suggests that an AR component of order 2 might be appropriate, as it indicates a correlation at that specific lag.
+
+```
+
+
+# Visual results indicate ARIMA(2, 2, 0) is suitable, but we still perform our algorithm to determine the most optimal
+```{r}
+# Define ranges for ARIMA parameters
+p <- 0:2  # AR terms
+d <- 0  # Differencing terms
+q <- 0:2  # MA terms
+models <- list() # Store results
+
+for (i in p) {
+  for (j in d) {
+    for (k in q) {
+      model <- Arima(diff2_uncertainty_ts, order = c(i, j, k))
+      models[[paste(i, j, k, sep = ",")]] <- list(model = model, aicc = AIC(model))
+    }}}
+
+# Sort models by AIC
+sorted_models <- models[order(sapply(models, function(x) x$aicc))]
+best_models <- head(sorted_models, 3)  # Top 3 models, best to worst
+
+best_models # Choose the one with the lowest/most negative AICc
+
+
+```
+
+
+# ARIMA(1,0,1) is the best suited model, so we use it and add two orders of differencing,  to define our ARIMA(1,2,1) model and a 3 years (13 quarters) forecast, to match BoE's latest forecast range
+```{r}
+
+# Do not use diff2_uncertainty_ts for this, use the undifferenced one
+uncertainty_arma <- uncertainty_ts %>%
+forecast::Arima(order=c(1,2,1))
+
+uncertainty_forecast <- uncertainty_arma %>% 
+forecast::forecast(h = 13)
+
+uncertainty_forecast$mean
+
+```
+
+
+# Check Residual data
+```{r}
+checkresiduals(uncertainty_arma)
+```
+
+
+# Produce a LOESS plot to analyse fitted-residual correlation
+```{r}
+ggplot(cbind(Fitted = fitted(uncertainty_arma),
+             Residuals = residuals(uncertainty_arma)) %>%
+         as.data.frame(),
+       aes(x = Fitted, y = Residuals)) +
+  geom_point() +
+  geom_smooth(method = "loess", color = "red", se = FALSE)
+```
+
+
+# Get the data table of historical and forecasted CPI (for later use), and produce a plot with confidence intervals (not fanp lots yet)
+```{r}
+
+
+# Assuming uncertainty and uncertainty_forecast$mean are ts or zoo objects
+combined_data <- data.frame(
+  Date = c(time(uncertainty_ts), time(uncertainty_forecast$mean)),
+  Value = c(as.vector(uncertainty_ts), as.vector(uncertainty_forecast$mean)),
+  Series = rep(c("Uncertainty", "Forecast"), c(length(uncertainty_ts), length(uncertainty_forecast$mean))))
+
+# Plot the combined time series
+ggplot(combined_data, aes(x = Date, y = Value, color = Series)) +
+  geom_line(size = 0.9) + labs(title = "Uncertainty vs Forecast", x = "Time", y = "Value") +
+  scale_color_manual(values = c("Uncertainty" = "black", "Forecast" = "cyan"))
+  theme_minimal()
+
+
+```
+
+
+# Convert to .csv for downloading
+
+```{r}
+# convert to csv for Excel formatting
+
+write.table(combined_data, "C:/Users/user/#### - Data/R/uncertainty_forecast.csv", sep = ",", row.names = FALSE)
+
+```
+
+
+
+# Render .html report - not used
+```{r}
+# rmarkdown::render("####_ARMA.rmd", output_format = "html_document", output_file = "####_ARMA.html")
+
+```
+
+
+

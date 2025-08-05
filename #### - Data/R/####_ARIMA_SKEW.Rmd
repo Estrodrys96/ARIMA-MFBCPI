@@ -1,0 +1,273 @@
+---
+title: "####_ARIMA_SKEW"
+author: "Esteban Rodriguez"
+date: "2025-04-12"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+## Load Packages
+```{r}
+library(forecast)
+library(ggplot2)
+library(readxl)
+library(tidyr)
+library(dplyr)
+library(plotly)
+library(urca)
+library(tseries)
+library(magrittr)
+library(fpp2)
+library(fanplot)
+library(urca)
+library(ggfortify)
+library(TSstudio)
+library(timetk)
+library(plotly)
+library(lubridate)
+
+```
+
+
+## Load Data
+```{r}
+# set work directory - Set this to your work directory folder
+
+setwd("C:/Users/user/#### - Data/R")
+
+
+
+# Load CPI data
+
+skew <- read_excel("boe_parameters_for_mpc_arima.xlsx", sheet = "skew") # data formatted from Q1(Feb) 2005 to Q4 (Nov) 2024; original data set with estimate parameters for cpi fan charts, including skew. Available here: https://www.bankofengland.co.uk/monetary-policy-report/2025/february-2025
+
+
+
+
+```
+
+
+## Format Data
+```{r}
+# Add a day to make the string a valid date
+skew$date <- paste(skew$date, "01", sep = " ")
+
+# Convert to Date using the correct format
+skew$date <- as.Date(skew$date, format = "%Y %b %d")
+
+skew <- skew %>% 
+  arrange(date)
+
+# Ensure CPI is numeric
+skew$skew <- as.numeric(skew$skew)
+
+
+
+# Convert object into time series object
+skew_ts <- ts(skew$skew, start = c(2005, 1), frequency = 4)
+
+```
+
+
+## We can now have a look at the CPI series
+```{r}
+autoplot(skew_ts) +
+  ggtitle("UK skew % Change over 12 months, Feb 2005 to Nov 2024 \n Source: Bank of England, 2025") +
+  xlab("Year") +
+  ylab("skew") +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1)) + 
+  theme(panel.grid.major = element_line(color = "gray", size = 0.5, linetype = 2))  
+  
+
+
+
+# Create an interactive plot using ts_plot()
+plot_2 <- 
+ts_plot(skew_ts,
+        slider = FALSE,
+        title = "UK CPI skew % Change over 12 months, Jan 2005 to Nov 2024 \n Source: Bank of England, 2025",
+        Xtitle = "Year",
+        Ytitle = "% skew",
+        Xgrid = TRUE,    
+        Ygrid = TRUE) 
+
+# Display the interactive plot
+plot_2
+
+#https://otexts.com/fpp2/stationarity.html
+
+```
+
+
+## Decompose series to get insights
+```{r}
+
+diff2_skew_ts <- diff(diff(skew_ts))
+
+ts_decompose(diff2_skew_ts)
+
+checkresiduals(diff2_skew_ts)
+
+#https://otexts.com/fpp2/regression-evaluation.html
+#https://otexts.com/fpp2/arima-r.html
+
+
+
+```
+
+
+
+# No trend or seasonality is spotted
+
+# Perform Augmented Dickey-Fuller Test to test stationarity of series
+```{r}
+tseries::adf.test(diff2_skew_ts)
+
+# Conclusion:
+# 
+# Since the p-value (0.08217) is greater than 0.05 but less than 0.10, the results are borderline:
+# 
+#     At a 5% significance level, we fail to reject the null hypothesis, meaning the data is likely non-stationary.
+#     At a 10% significance level, we might reject the null hypothesis, meaning the data could be stationary.
+
+kpss_test<- ur.kpss(diff2_skew_ts)
+summary(kpss_test)
+
+# Results Breakdown:
+# 
+#     Test Statistic: 0.0511
+#         A lower value indicates stronger evidence that the series is stationary.
+# 
+#     Critical Values:
+#         At 10% significance level: 0.347
+#         At 5% significance level: 0.463
+#         At 2.5% significance level: 0.574
+#         At 1% significance level: 0.739
+# 
+# Conclusion:
+# 
+# Since 0.0511 is much lower than all critical values, we fail to reject the null hypothesis (H₀: The series is stationary). This strongly suggests that the differenced series is stationary.
+
+```
+
+
+# Series can be considered stationary, when differenced twice
+
+# To find 'p' and 'q' parameters, we try to look at ACF and PACF plots for the series
+```{r}
+par(mfrow = c(1, 2))
+acf(diff2_skew_ts, xlim=range(0,2.5))  
+pacf(diff2_skew_ts, xlim=range(0,2.5))
+
+
+#     ACF Plot: Spikes at lags 0, 0.25, and 1 suggest that the data exhibits moving average (MA) behavior up to lag 1.
+#     PACF Plot: Spikes at lags 2.5 and 1 suggest autoregressive behaviour up to lag 2.5.
+# 
+# Choosing the ARMA Order:
+# 
+#     AR (p) order: The PACF cuts off (significant at specific lags and then drops), so p = 2 (or possibly 3, rounding 2.5 to the nearest integer).
+#     MA (q) order: The ACF cuts off after lag 1, so q = 1.
+# 
+# Suggested ARMA Model:
+# 
+# A reasonable choice based on these observations would be ARMA(2,1) or ARMA(3,1) depending on whether the fractional lag (2.5) is rounded to 2 or 3.
+
+```
+
+
+# Visual results indicate either ARIMA(2,2,1) or ARMA(3,2,1) are suitable - we still perform our algorithm to determine the most optimal one
+```{r}
+# Define ranges for ARIMA parameters
+p <- 0:2  # AR terms
+d <- 0  # Differencing terms
+q <- 0:2  # MA terms
+models <- list() # Store results
+
+for (i in p) {
+  for (j in d) {
+    for (k in q) {
+      model <- Arima(diff2_skew_ts, order = c(i, j, k))
+      models[[paste(i, j, k, sep = ",")]] <- list(model = model, aicc = AIC(model))
+    }}}
+
+# Sort models by AIC
+sorted_models <- models[order(sapply(models, function(x) x$aicc))]
+best_models <- head(sorted_models, 3)  # Top 5 models, best to worst
+best_models # Choose the one with the lowest/most negative AICc
+```
+
+
+# ARIMA(2,0,1) is the best suited model, so we use it and add two orders of differencing,  to define our ARIMA(2,2,1) model and a 3 year (13 quarters) forecast, to match BoE's latest forecast range
+```{r}
+
+#Do not use diff2_uncertainty_ts for this, use the undifferenced one
+skew_arma <- skew_ts %>%
+forecast::Arima(order=c(2,2,1))
+
+skew_forecast <- skew_arma %>% 
+forecast::forecast(h = 13)
+
+skew_forecast$mean
+
+```
+
+# Check Residual data
+```{r}
+checkresiduals(skew_arma)
+```
+
+
+# Produce a LOESS of fitted-residual correlation
+```{r}
+ggplot(cbind(Fitted = fitted(skew_arma),
+             Residuals = residuals(skew_arma)) %>%
+         as.data.frame(),
+       aes(x = Fitted, y = Residuals)) +
+  geom_point() +
+  geom_smooth(method = "loess", color = "red", se = FALSE)
+```
+
+
+# Get the data table of historical and forecasted CPI (for later use), and produce a plot with confidence intervals (not fan plots yet)
+```{r}
+
+
+# Assuming uncertainty and uncertainty_forecast$mean are ts or zoo objects
+combined_data <- data.frame(Date = c(time(skew_ts), time(skew_forecast$mean)),
+  Value = c(as.vector(skew_ts), as.vector(skew_forecast$mean)),
+  Series = rep(c("Skew", "Forecast"), c(length(skew_ts), length(skew_forecast$mean))))
+
+# Plot the combined time series
+ggplot(combined_data, aes(x = Date, y = Value, color = Series)) + geom_line(size = 0.9) +
+  labs(title = "Skew vs Forecast", x = "Time", y = "Value") + 
+  scale_color_manual(values = c("Skew" = "black", "Forecast" = "cyan"))
+  theme_minimal()
+
+
+
+```
+
+
+# Convert to .csv for downloading
+
+```{r}
+# Convert to csv for Excel formatting
+
+write.table(combined_data, "C:/Users/user/#### - Data/R/skew_forecast.csv", sep = ",", row.names = FALSE)
+
+```
+
+
+
+# Render .html report - not used
+```{r}
+# rmarkdown::render("####_ARMA.rmd", output_format = "html_document", output_file = "####_ARMA.html")
+
+```
+
+
+

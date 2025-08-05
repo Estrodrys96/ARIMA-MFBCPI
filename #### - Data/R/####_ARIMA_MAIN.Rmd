@@ -1,0 +1,661 @@
+---
+title: "####_ARIMA_MAIN"
+author: "Esteban Rodriguez"
+date: "2025-04-12"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+## Load Packages
+```{r}
+library(forecast)
+library(ggplot2)
+library(readxl)
+library(tidyr)
+library(dplyr)
+library(plotly)
+library(urca)
+library(tseries)
+library(magrittr)
+library(fpp2)
+library(fanplot)
+library(urca)
+library(ggfortify)
+library(TSstudio)
+library(timetk)
+library(plotly)
+library(lubridate)
+
+```
+
+
+## Load Data
+```{r}
+# set work directory - Set this to your work directory folder
+
+setwd("C:/Users/user/Desktop/#### - Data/R")
+
+# Set a global parameter that allows us to split our cpi data set into a desired time period
+
+T <- 36 # set T to the number of years we want in our data, e.g. if we want 1989 to 1990, set it to 1. Latest date of historical is Jan 2025, and for full data, T = 36.
+
+periodsplit <- (12*T)+1
+
+# Load CPI data
+
+cpi_change <- read_excel("cpi_change_data.xls", sheet = "formatted_data") # data formatted; original data set with data worth exactly 36 years, from Jan 1989 to Jan 2025, available here: https://www.ons.gov.uk/economy/inflationandpriceindices/timeseries/d7g7/mm23
+
+cpi_change <- cpi_change[1:periodsplit,]
+
+# Load and format BoE fan charts data
+
+boe0 <- read_excel("boe_parameters_for_mpc_arima.xlsx", sheet = "final") # data formatted; contains data from Q1 2025 to Q1 2025 to Q1 2028. Original data available at: https://www.bankofengland.co.uk/monetary-policy-report/2025/february-2025
+
+boe_actual <- read_excel("boe_parameters_for_mpc_arima.xlsx", sheet = "actual") # Unaltered BoE forecast parameters contains data from Q1 2025 to Q1 2025 to Q1 2028. Original data available at: https://www.bankofengland.co.uk/monetary-policy-report/2025/february-2025
+
+cpi2 <- read_excel("cpi_change_data.xls", sheet = "quarterly_data") # same data source as cpi_change_data.xls, only using the quarterly data, not monthly; last entry is not quarterly, but the actual monthly rate for Jan 2025; for use in Guy Abel's procedure for fan charts
+
+```
+
+
+## Format Data
+```{r}
+# Add a day to make the string a valid date
+cpi_change$date <- paste(cpi_change$date, "01", sep = " ")
+
+# Convert to Date using the correct format
+cpi_change$date <- as.Date(cpi_change$date, format = "%Y %b %d")
+
+cpi_change <- cpi_change %>% arrange(date)
+
+# Ensure CPI is numeric
+cpi_change$CPI <- as.numeric(cpi_change$CPI)
+
+# Convert object into time series object
+cpi_ts <- ts(cpi_change$CPI, start = c(1989, 1), frequency = 12)
+
+```
+
+
+## We can now have a look at the CPI series
+```{r}
+autoplot(cpi_ts) +
+  ggtitle("UK CPI % Change over 12 months, Jan 1989 to Jan 2025 \n Source: Office for National Statistics, 2024") +
+  xlab("Year") +
+  ylab("CPI") +
+  scale_x_date(date_breaks = "1 month", date_labels = "%b %Y") +  
+  theme(axis.text.x = element_text(angle = 90, hjust = 1)) + 
+  theme(panel.grid.major = element_line(color = "gray", size = 0.5, linetype = 2)) +
+  
+  # Add vertical lines for every 12 months (start of each year)
+  geom_vline(xintercept = seq(from = as.Date("1989-01-01"), to = as.Date("2025-01-01"), by = "1 year"), color = "black", linetype = "solid", size = 1) +  
+  
+  # Add horizontal axis line at y = 0
+  geom_hline(yintercept = 0, color = "black", size = 1) +
+  
+  # Add secondary y-axis with same labels
+  scale_y_continuous(sec.axis = dup_axis(name = NULL))  
+
+
+# Create an interactive plot using ts_plot()
+plot_2 <- 
+ts_plot(cpi_ts,
+        slider = FALSE,
+        title = "UK CPI % Change over 12 months, Jan 1989 to Jan 2025 \n Source: Office for National Statistics, 2025",
+        Xtitle = "Year",
+        Ytitle = "% Change",
+        Xgrid = TRUE,    
+        Ygrid = TRUE) 
+
+# Display the interactive plot
+plot_2
+```
+
+
+## Decompose series to get insights
+```{r}
+
+ap_smooth <- ts_ma(cpi_ts, n = 30,
+                   separate = FALSE)
+
+ap_smooth$plot %>%
+  layout(legend = list(x = 0.1, y = 0.9))
+
+```
+
+# Detrending series
+```{r}
+df <- ts_to_prophet(cpi_ts) %>% 
+  select(date = ds, y) %>% 
+  left_join(ts_to_prophet(ap_smooth$ma_30) %>%
+              select(date = ds, trend = y), by = "date")
+
+df$detrend <- df$y - df$trend
+
+ts_plot(df,
+        title = "CPI Detrending") %>%
+  layout(legend = list(x = 0.1, y = 0.9))
+
+```
+
+# Grouping by 60 months
+```{r}
+df$year <- year(df$date)
+df$month <- month(df$date)
+df_5 <- df %>%
+  mutate(five_year_group = case_when(
+    year >= 1989 & year <= 1993 ~ "1989-1993",
+    year >= 1994 & year <= 1998 ~ "1994-1998",
+    year >= 1999 & year <= 2003 ~ "1999-2003",
+    year >= 2004 & year <= 2008 ~ "2004-2008",
+    year >= 2009 & year <= 2013 ~ "2009-2013",
+    year >= 2014 & year <= 2018 ~ "2014-2018",
+    year >= 2019 & year <= 2024 ~ "2019-2024",
+    TRUE ~ NA_character_  # Assign NA if year is outside the range
+  )) %>% na.omit()
+
+# Create an empty plotly object
+p <- plot_ly()
+
+# Loop over each five-year group to add lines to the plot
+for (group in unique(df_5$five_year_group)) {
+  temp <- df_5 %>% filter(five_year_group == group)
+  
+  p <- p %>% add_lines(x = (1:nrow(temp)),  
+                       y = temp$y, 
+                       name = group,
+                       line = list(color = sample(colors(), 1)))
+}
+
+# Customise the layout of the plot
+p <- p %>% layout(
+  title = "Time Series Comparison Across 5-Year Groups",
+  xaxis = list(title = "Months (1 to 60) within each 5-Year Period", 
+               tickvals = seq(1, 60, by = 12), 
+               ticktext = paste0("Month ", seq(1, 60, by = 12))),
+  yaxis = list(title = "Value"),
+  showlegend = TRUE
+)
+
+# Show the plot
+p
+```
+# Extract Seasonal Component from groups - not functional
+```{r}
+
+# seasonal_comp <- df_5 %>% 
+#   group_by(five_year_group) %>%
+#   summarise(five_year_avg = mean(detrend, na.rm = TRUE),
+#             .groups = "drop")
+# 
+# seasonal_comp_irr <- df %>% 
+#   group_by(month) %>%
+#   summarise(month = mean(detrend, na.rm = TRUE),
+#             .groups = "drop")  
+# 
+# p %>% add_lines(x = seasonal_comp$five_year_group, 
+#                 y = seasonal_comp$five_year_avg,
+#                 line = list(color = "black", dash = "dash", width = 4),
+#                 name = "Seasonal Component")
+
+```
+
+# ACF of time series
+```{r}
+
+# Decompose the time series using the decompose() function
+cpi_decomposed <- decompose(cpi_ts)
+
+# Extract the irregular component and remove NA rows (which stop the plot from working)
+irregular_component <- cpi_decomposed$random %>% 
+  na.omit()
+
+# Plot the irregular component
+irregular_plot <- ts_plot(irregular_component)
+irregular_plot
+
+acf(irregular_component, main = "ACF of Irregular Component")
+
+```
+
+# Perform Augmented Dickey-Fuller Test to test stationarity of series
+```{r}
+tseries::adf.test(cpi_ts)
+
+kpss_test<- ur.kpss(cpi_ts)
+summary(kpss_test)
+cpi_ts %>% ur.kpss() %>% summary()
+
+
+```
+
+
+# Series is stationary, so no differencing needed, thus 'd' parameter is 0 and we deal with an ARMA model.
+
+# To find 'p' and 'q' parameters, we try to look at ACF and PACF plots for the series
+```{r}
+par(mfrow = c(1, 2))
+acf(cpi_ts, xlim=range(0,2.5))  
+pacf(cpi_ts, xlim=range(0,2.5))
+```
+
+
+# Visual results are subject to interpretation, so we use an iterative method to determine the best ARMA parameters, based on AIC score
+```{r}
+# Define ranges for ARIMA parameters
+p <- 0:2  # AR terms
+d <- 0  # Differencing terms
+q <- 0:2  # MA terms
+
+# Store results
+models <- list()
+
+for (i in p) {
+  for (j in d) {
+    for (k in q) {
+      model <- Arima(cpi_ts, order = c(i, j, k))
+      models[[paste(i, j, k, sep = ",")]] <- list(model = model, aicc = AIC(model))
+    }
+  }
+}
+
+# Sort models by AICc
+sorted_models <- models[order(sapply(models, function(x) x$aic))]
+best_models <- head(sorted_models, 3)  # Top 3 models, best to worst
+
+best_models
+```
+
+
+# ARIMA(2,0,1) is the best suited model, so we use it to define our ARMA model and a 3 years (36 months) forecast, to match BoE's latest forecast range
+```{r}
+cpi_arma <- cpi_ts %>%
+forecast::Arima(order=c(2,0,1))
+
+cpi_forecast <- cpi_arma %>% 
+forecast(h = 37, fan=FALSE)
+
+cpi_forecast$mean
+
+
+```
+
+# Residuals check
+```{r}
+checkresiduals(cpi_arma)
+```
+
+#LOESS
+```{r}
+ggplot(cbind(Fitted = fitted(cpi_arma),
+             Residuals = residuals(cpi_arma)) %>%
+         as.data.frame(),
+       aes(x = Fitted, y = Residuals)) +
+  geom_point() +
+  geom_smooth(method = "loess", color = "red", se = FALSE)
+```
+
+
+# Get the data table of historical and forecasted CPI (for later use), and produce a point estimate plot
+```{r}
+# Assuming uncertainty and uncertainty_forecast$mean are ts or zoo objects
+combined_data <- data.frame(
+  Date = c(time(cpi_ts), time(cpi_forecast$mean)),
+  Value = c(as.vector(cpi_ts), as.vector(cpi_forecast$mean)),
+  Series = rep(c("CPI", "Forecast"), c(length(cpi_ts), length(cpi_forecast$mean)))
+)
+
+# Plot the combined time series
+ggplot(combined_data, aes(x = Date, y = Value, color = Series)) +
+  geom_line() +
+  geom_hline(yintercept = 2, linetype = "dashed", color = "black") +
+  annotate("text", x = max(combined_data$Date), y = 2, label = "Bank of England target rate (2%)", 
+           hjust = 2.65, vjust = -0.5, color = "brown3", fontface = "bold", size = 3.2) +
+  labs(title = "CPI, Historical and Forecast", x = "Time", y = "Value") +
+  theme_minimal()
+
+
+# Note: when comparing boe0 to filtered_df (for MSE), first row (November 2024) from filtered_df should be removed, as the entry for this same month is not present in boe0.
+
+```
+
+# Format the forecast data for downloading
+
+```{r}
+
+cpi_forecast_data <- as.data.frame(cpi_forecast)
+
+# Filter rows where Title contains February, May, August, or November
+filtered_df <- cpi_forecast_data[grepl("Feb|May|Aug|Nov", rownames(cpi_forecast_data)), ]
+
+filtered_df <- filtered_df %>% 
+  dplyr::select(`Point Forecast`)
+
+```
+
+
+# Convert to .csv for downloading - no use
+
+```{r}
+# convert to csv for Excel formatting
+
+# write.table(filtered_df, "C:/Users/user/#### - Data/R/point_forecast.csv", sep = ",", row.names = FALSE)
+
+```
+
+# Produce fan plots with recent ONS data, from Bank of England data
+
+```{r}
+
+par(mar = c(3, 1, 4, 2))  # Adjust margins (bottom, left, top, right)
+
+# Convert CPI data to time series
+cpi_tseries <- ts(cpi2, start = 1989, frequency = 4)
+
+# Define forecast start, number of periods, and percentiles
+y0 <- 2025.25; k <- nrow(boe0)
+p <- c(0.01, seq(0.05, 0.95, 0.05), 0.99)
+
+# Compute quantiles of split-normal distribution
+cpival <- sapply(1:k, function(i) 
+  qsplitnorm(p, mode = boe0$mode[i], sd = boe0$uncertainty[i], skew = boe0$skew[i]))
+
+# Plot historical data
+plot(cpi_tseries, type = "l", col = "black", lwd = 3,
+     xlim = c(1989, 2028), ylim = c(-2, 8), xaxt = "n", yaxt = "n",
+     main = "UK CPI % Change over 12 months, Jan 1989 to Jan 2025, \n ARIMA forecast from Feb 2025 to Jan 2028. \n Data source: ONS; Bank of England, 2025", xlab = "", ylab = "", cex.main = 1)
+
+# Add forecast background
+rect(y0 - 0.25, par("usr")[3] - 1, y0 + 3, par("usr")[4] + 1, border = NA, col = NA)
+
+# Add fan chart
+fan(data = cpival, data.type = "values", probs = p, start = y0, frequency = 4,
+    anchor = cpi_tseries[time(cpi_tseries) == y0 - 0.25],
+    fan.col = colorRampPalette(c("green4", "gray90")), ln = NULL, rlab = NULL)
+
+# Generate time points for historical and forecast data
+all_time_points <- c(time(cpi_tseries), seq(y0, y0 + (k - 1) / 4, by = 1/4))
+whole_years <- all_time_points[all_time_points %% 1 == 0]
+
+# Add axes and gridlines
+axis(1, at = whole_years, labels = whole_years, tcl = 0.5, cex.axis = 0.7, las = 2)
+axis(2, at = -2:12, las = 2, tcl = 0.5, labels = FALSE)
+axis(4, at = -2:12, las = 2, tcl = 0.5)
+abline(h = seq(-2, 12, by = 2), col = "gray", lty = 1, lwd = 0.5)
+abline(h = seq(-2, 12, by = 1), col = "gray80", lty = 2, lwd = 0.3)
+abline(v = whole_years, col = "black", lty = 1, lwd = 1)
+abline(h = 2)  # BOE CPI target
+abline(v = y0 + 1.75, lty = 2)  # Forecast start line 
+text(x = max(all_time_points) - 0.5, y = 2, labels = "BoE target rate (2%)", 
+col = "skyblue4", font = 2, cex = 0.8, adj = c(5, 1.5)) # Add text annotation 
+
+```
+
+
+## Reproduce a fanplot with the actual BoE's parameters
+```{r}
+par(mar = c(3, 1, 4, 2))  # Adjust margins (bottom, left, top, right)
+
+# Convert CPI data to time series
+cpi_tseries <- ts(cpi2, start = 1989, frequency = 4)
+
+# Define forecast start, number of periods, and percentiles
+y_actual <- 2025.25; k_actual <- nrow(boe_actual)
+p_actual <- c(0.01, seq(0.05, 0.95, 0.05), 0.99)
+
+# Compute quantiles of split-normal distribution
+cpival_actual <- sapply(1:k_actual, function(i) 
+  qsplitnorm(p_actual, mode = boe_actual$mode[i], sd = boe_actual$uncertainty[i], skew = boe_actual$skew[i]))
+
+# Plot historical data
+plot(cpi_tseries, type = "l", col = "black", lwd = 3,
+     xlim = c(1989, 2028), ylim = c(-2, 8), xaxt = "n", yaxt = "n",
+     main = "UK CPI % Change over 12 months, Jan 1989 to Jan 2025, \n BoE forecast from Feb 2025 to Jan 2028. \n Source: Bank of England, 2025", xlab = "", ylab = "", cex.main = 1)
+
+# Add forecast background
+rect(y_actual - 0.25, par("usr")[3] - 1, y_actual + 3, par("usr")[4] + 1, border = NA, col = NA)
+
+# Add fan chart
+fan(data = cpival_actual, data.type = "values", probs = p_actual, start = y_actual, frequency = 4,
+    anchor = cpi_tseries[time(cpi_tseries) == y_actual - 0.25],
+    fan.col = colorRampPalette(c("tomato", "gray90")), ln = NULL, rlab = NULL)
+
+# Generate time points for historical and forecast data
+all_time_points_actual <- c(time(cpi_tseries), seq(y_actual, y_actual + (k_actual - 1) / 4, by = 1/4))
+whole_years_actual <- all_time_points_actual[all_time_points_actual %% 1 == 0]
+
+# Add axes and gridlines
+axis(1, at = whole_years_actual, labels = whole_years_actual, tcl = 0.5, cex.axis = 0.7, las = 2)
+axis(2, at = -2:12, las = 2, tcl = 0.5, labels = FALSE)
+axis(4, at = -2:12, las = 2, tcl = 0.5)
+abline(h = seq(-2, 12, by = 2), col = "gray", lty = 1, lwd = 0.5)
+abline(h = seq(-2, 12, by = 1), col = "gray80", lty = 2, lwd = 0.3)
+abline(v = whole_years_actual, col = "black", lty = 1, lwd = 1)
+abline(h = 2)  # BOE CPI target
+abline(v = y_actual + 1.75, lty = 2)  # Forecast start line 
+text(x = max(all_time_points_actual) - 0.5, y = 2, labels = "BoE target rate (2%)", 
+col = "skyblue4", font = 2, cex = 0.8, adj = c(5, 1.5)) # Add text annotation 
+
+```
+
+## Place both fan plot region plots side by side
+
+```{r}
+
+# Define a missing CPI value we need to insert for the January 2025 period
+new_value <- 3.00  
+
+# Extract the existing forecast mean series
+forecast_mean <- cpi_forecast$mean  
+
+# Create a new time series with the added value
+new_time_series <- ts(
+  c(new_value, as.numeric(forecast_mean)),
+  start = c(2025, 1), 
+  frequency = 12
+)
+
+new_time_series <- window(new_time_series, start = c(2025, 1), end = end(new_time_series) - c(0, 1))
+
+# Specify directory to save plots (adjust path as needed)
+output_directory <- "C:/Users/user/Desktop/#### - Data/R/2005_2025_fanplots"  
+
+boe_extended <- read_excel("boe_parameters_for_mpc_arima.xlsx", sheet = "extended") # data formatted; contains data from Q1 2025 to Q1 2025 to Q1 2028. Original data available at: https://www.bankofengland.co.uk/monetary-policy-report/2025/february-2025
+
+ # filter(time0 == 2025) #%>%
+
+#filter(time0 != 2025)
+
+boe_extended <- boe_extended %>%
+filter(time0 != 2020.25) %>% # This frame will be used at the end, for plotting all BoE fan plots. A filter to exclude 2nd quarter of 2020, which was not forecasted by BoE, is applied
+  mutate(skew = ifelse(skew < -1 | skew > 1, round(skew), skew)) # make sure skew condition is between -1 and 1, else round to the nearest whole number
+
+
+# Pick your desired time value index
+i <- 80
+y0 <- sort(unique(boe_extended$time0))[i]
+
+# File to save both stacked plots
+filename <- paste0(output_directory, "/cpi_plot_combined_", sprintf("%.2f", y0), ".png")
+
+# Open combined plot as png
+png(filename = filename, width = 3200, height = 3200)  # Double height for 2 stacked plots
+
+# Set up 2 rows, 1 column layout
+par(mfrow = c(2, 1), mar = c(10, 8, 6, 4))  # Adjust margins for each plot
+
+# BoE forecast (red fan) ------------------------------------------------------
+
+boe_filtered_single <- subset(boe_extended, time0 == y0)
+boe_filtered_single <- boe_filtered_single[boe_filtered_single$time != boe_filtered_single$time0, ]
+
+k <- nrow(boe_filtered_single)
+p <- c(0.01, seq(0.05, 0.95, 0.05), 0.99)
+cpival_single <- sapply(1:k, function(i) 
+  qsplitnorm(p, mode = boe_filtered_single$mode[i], sd = boe_filtered_single$uncertainty[i], skew = boe_filtered_single$skew[i]))
+
+plot(cpi_tseries, type = "n", col = "red", lwd = 3,
+     xlim = c(2025, 2028), ylim = c(-2, 7), xaxt = "n", yaxt = "n",
+     main = paste("Bank of England CPI % Change, 3-year forecast, close-up. Start:", y0),
+     xlab = "", ylab = "", cex.main = 5)
+
+fan(data = cpival_single, data.type = "values", probs = p, start = y0 + 0.25, frequency = 4,
+    anchor = cpi_tseries[time(cpi_tseries) == y0],
+    fan.col = colorRampPalette(c("red", "gray90")))
+
+# Plot the historical CPI values for reference
+lines(cpi_tseries, col = "black", lwd = 3)
+# Plot our ARIMA mode point estimate forecast for reference
+lines(new_time_series, col = "cyan", lwd = 3)
+
+axis(1, at = seq(2025, 2028, by = 0.5), las = 2, cex.axis = 2.5)
+axis(2, at = seq(-2, 7, by = 0.5), las = 2, cex.axis = 2.5)
+abline(h = 0, col = "grey1", lty = 1, lwd = 2)
+abline(h = 2, col = "blue", lty = 2, lwd = 2)
+abline(v = y0, col = "black", lty = 2, lwd = 2)
+abline(v = y0 + 3, col = "black", lty = 2, lwd = 2)
+abline(v = seq(2025, 2028, by = 0.25), col = "gray80", lty = "dotted", lwd = 0.5)
+abline(h = seq(-2.5, 7.5, by = 0.5), col = "gray80", lty = "dotted", lwd = 0.5)
+
+# ARIMA forecast (green fan) --------------------------------------------------
+
+boe_binded <- boe0 %>% 
+  mutate(skew = ifelse(skew < -1 | skew > 1, round(skew), skew)) %>%
+  filter(time0 == y0, time != time0)
+
+k2 <- nrow(boe_binded)
+cpival_arima <- sapply(1:k2, function(i) 
+  qsplitnorm(p, mode = boe_binded$mode[i], sd = boe_binded$uncertainty[i], skew = boe_binded$skew[i]))
+
+plot(cpi_tseries, type = "n", col = "green4", lwd = 3,
+     xlim = c(2025, 2028), ylim = c(-2, 7), xaxt = "n", yaxt = "n",
+     main = paste("UK ARIMA CPI % Change 3-year forecast, close-up. Start:", y0),
+     xlab = "", ylab = "", cex.main = 5)
+
+fan(data = cpival_arima, data.type = "values", probs = p, start = y0 + 0.25, frequency = 4,
+    anchor = cpi_tseries[time(cpi_tseries) == y0],
+    fan.col = colorRampPalette(c("green4", "gray90")))
+
+# Plot the historical CPI values for reference
+lines(cpi_tseries, col = "black", lwd = 3)
+# Plot our ARIMA mode point estimate forecast for reference
+lines(new_time_series, col = "cyan", lwd = 3)
+
+axis(1, at = seq(2025, 2028, by = 0.5), las = 2, cex.axis = 2.5)
+axis(2, at = seq(-2, 7, by = 0.5), las = 2, cex.axis = 2.5)
+abline(h = 0, col = "grey1", lty = 1, lwd = 2)
+abline(h = 2, col = "blue", lty = 2, lwd = 2)
+abline(v = y0, col = "black", lty = 2, lwd = 2)
+abline(v = y0 + 3, col = "black", lty = 2, lwd = 2)
+abline(v = seq(2025, 2028, by = 0.25), col = "gray80", lty = "dotted", lwd = 0.5)
+abline(h = seq(-2.5, 7.5, by = 0.5), col = "gray80", lty = "dotted", lwd = 0.5)
+
+# Close the PNG device
+dev.off()
+
+
+```
+
+
+# Calculate Mean Square Error between BoE central projection and ARIMA forecast
+```{r}
+# Assuming boe0 and boe_actual have the same structure and column names
+
+# Compute MSE for 'mode' field
+mse_mode <- mean((boe_actual$mode - boe0$mode)^2)
+
+# Compute MSE for 'uncertainty' field
+mse_uncertainty <- mean((boe_actual$uncertainty - boe0$uncertainty)^2)
+
+# Compute MSE for 'skew' field
+mse_skew <- mean((boe_actual$skew - boe0$skew)^2)
+
+# Print MSE results
+cat("MSE for Mode:", mse_mode, "\n")
+cat("MSE for Uncertainty:", mse_uncertainty, "\n")
+cat("MSE for Skew:", mse_skew, "\n")
+
+```
+
+
+# All-time parameter summary statistics
+```{r}
+# Create an object that contains the mean and variance of the three fan plot parameters over the whole 2005 to 2025 period
+boe_alltime_stats <- rbind(
+  mean = colMeans(boe_extended[, 3:5]),
+  variance = sapply(boe_extended[, 3:5], var))
+boe_alltime_stats
+```
+
+
+# To calculate ARIMA fan chart overlap percentage with respect to BoE's fan chart
+```{r}
+# Set BoE trapezoid boundaries
+lower_1 <- cpival_single[1, ]
+upper_1 <- cpival_single[nrow(cpival_single), ]
+
+# Set ARIMA trapezoid boundaries
+lower_2 <- cpival_arima[1, ]
+upper_2 <- cpival_arima[nrow(cpival_arima), ]
+
+# Initialise totals
+total_overlap_area <- 0
+total_boe_area <- 0
+
+# Loop over columns to compute area between adjacent x-values
+for (i in 1:(length(lower_1) - 1)) {
+  # BoE trapezoid
+  l1_left <- lower_1[i]
+  l1_right <- lower_1[i + 1]
+  u1_left <- upper_1[i]
+  u1_right <- upper_1[i + 1]
+  
+  # ARIMA trapezoid
+  l2_left <- lower_2[i]
+  l2_right <- lower_2[i + 1]
+  u2_left <- upper_2[i]
+  u2_right <- upper_2[i + 1]
+  
+  # Area of BoE trapezoid in a given section
+  h1_left <- u1_left - l1_left
+  h1_right <- u1_right - l1_right
+  area_boe_segment <- 0.5 * (h1_left + h1_right) * 1
+  total_boe_area <- total_boe_area + area_boe_segment
+  
+  # Overlapping bounds
+  ol_left <- max(l1_left, l2_left)
+  ol_right <- max(l1_right, l2_right)
+  ou_left <- min(u1_left, u2_left)
+  ou_right <- min(u1_right, u2_right)
+  
+  h_overlap_left <- max(0, ou_left - ol_left)
+  h_overlap_right <- max(0, ou_right - ol_right)
+  
+  overlap_segment <- 0.5 * (h_overlap_left + h_overlap_right) * 1
+  total_overlap_area <- total_overlap_area + overlap_segment
+}
+
+# Compute and print the percentage
+overlap_percentage <- 100 * total_overlap_area / total_boe_area
+
+cat("Total overlap area:", total_overlap_area, "\n")
+cat("Total BoE area:", total_boe_area, "\n")
+cat("Overlap as % of BoE area:", round(overlap_percentage, 2), "%\n")
+
+
+```
+
+
+
+# Render .html report - not used
+```{r}
+# rmarkdown::render("####_ARMA.rmd", output_format = "html_document", output_file = "####_ARMA.html")
+
+```
+
+
+
